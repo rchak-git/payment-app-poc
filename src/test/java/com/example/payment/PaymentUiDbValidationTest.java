@@ -1,7 +1,6 @@
 package com.example.payment;
 
-
-
+import com.example.payment.entity.Payment;
 import org.openqa.selenium.By;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
@@ -11,8 +10,15 @@ import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
-import java.sql.*;
-
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class PaymentUiDbValidationTest {
 
@@ -21,9 +27,7 @@ public class PaymentUiDbValidationTest {
 
     @BeforeMethod
     public void setUp() throws Exception {
-
         driver = new ChromeDriver();
-
         connection = DriverManager.getConnection(
                 "jdbc:mysql://localhost:3306/paymentdb",
                 "root",
@@ -32,8 +36,8 @@ public class PaymentUiDbValidationTest {
     }
 
     @Test
-  public void compareUiAndDbStatusForPaymentId() throws Exception {
-        driver.get("http://localhost:8080/payments");
+    public void compareUiAndDbStatusForPaymentId() throws Exception {
+        openPaymentsPage();
 
         String paymentId = "PAY-1002";
         String uiStatus = getStatusFromUiTable(paymentId);
@@ -42,141 +46,159 @@ public class PaymentUiDbValidationTest {
         String dbAmount = getAmountFromDatabase(paymentId);
         String uiName = getCustomerNameFromUI(paymentId);
         String dbName = getCustomerNameFromDB(paymentId);
-        System.out.println("UI status for " + paymentId + " = " + uiStatus);
-        System.out.println("DB status for " + paymentId + " = " + dbStatus);
-        System.out.println("UI amount  for " + paymentId + " = " + uiAmount);
-        System.out.println("Db amount  for " + paymentId + " = " + dbAmount);
-        System.out.println("UI name  for " + paymentId + " = " + uiName);
-        System.out.println("Db name  for " + paymentId + " = " + dbName);
 
-        Assert.assertEquals(uiStatus,dbStatus,"UI status does not match DB status");
-        Assert.assertEquals(Double.valueOf(uiAmount),Double.valueOf(dbAmount),"Ui Amount does not match db amount");
-        Assert.assertEquals(uiName, dbName, "UI Name does not match db Name");
-
+        Assert.assertEquals(uiStatus, dbStatus, "UI status does not match DB status");
+        Assert.assertEquals(Double.valueOf(uiAmount), Double.valueOf(dbAmount), "UI amount does not match DB amount");
+        Assert.assertEquals(uiName, dbName, "UI name does not match DB name");
     }
 
+    @Test
+    public void verifyPaymentsPageOpens() {
+        openPaymentsPage();
 
-    private String getCustomerNameFromUI (String paymentId)
-    {
+        String heading = driver.findElement(By.tagName("h2")).getText();
+        Assert.assertEquals(heading, "Payment History");
+    }
+
+    @Test
+    public void verifyRowExistsForPaymentId() {
+        openPaymentsPage();
+
+        String paymentId = "PAY-1002";
+        WebElement row = driver.findElement(By.xpath("//table/tbody/tr[td[1]='" + paymentId + "']"));
+        Assert.assertTrue(row.isDisplayed(), "Row for payment ID was not found");
+    }
+
+    @Test
+    public void verifyStatusCellForPaymentId() {
+        openPaymentsPage();
+
+        String paymentId = "PAY-1002";
+        WebElement statusCell = driver.findElement(By.xpath("//table/tbody/tr[td[1]='" + paymentId + "']/td[5]"));
+        String uiStatus = statusCell.getText().trim();
+        Assert.assertEquals(uiStatus, "FAILED");
+    }
+
+    @Test
+    public void readAllPaymentsIntoMap() {
+        openPaymentsPage();
+
+        Map<String, List<String>> tableData = capturePaymentTable();
+        Assert.assertFalse(tableData.isEmpty(), "Payment table should not be empty");
+        System.out.println(tableData);
+    }
+
+    @Test
+    public void compareUiAndDbRowsByPaymentId() throws Exception {
+        openPaymentsPage();
+
+        Map<String, List<String>> uiTable = capturePaymentTable();
+        Map<String, PaymentRow> dbRows = loadPaymentRowsFromDatabase();
+
+        for (Map.Entry<String, PaymentRow> entry : dbRows.entrySet()) {
+            String paymentId = entry.getKey();
+            PaymentRow dbRow = entry.getValue();
+            List<String> uiRow = uiTable.get(paymentId);
+
+            Assert.assertNotNull(uiRow, "Missing UI row for paymentId: " + paymentId);
+            Assert.assertEquals(uiRow.get(1), dbRow.customerName, "Customer name mismatch for paymentId: " + paymentId);
+            Assert.assertEquals(Double.valueOf(uiRow.get(2)), Double.valueOf(dbRow.amount), "Amount mismatch for paymentId: " + paymentId);
+            Assert.assertEquals(uiRow.get(3), dbRow.scenario, "Scenario mismatch for paymentId: " + paymentId);
+            Assert.assertEquals(uiRow.get(4), dbRow.status, "Status mismatch for paymentId: " + paymentId);
+        }
+    }
+
+    private void openPaymentsPage() {
+        driver.get("http://localhost:8080/payments");
+    }
+
+    private Map<String, List<String>> capturePaymentTable() {
+        List<WebElement> rows = driver.findElements(By.xpath("//table/tbody/tr"));
+        Map<String, List<String>> tableData = new HashMap<>();
+
+        for (WebElement row : rows) {
+            List<WebElement> cells = row.findElements(By.tagName("td"));
+            if (cells.size() < 5) {
+                continue;
+            }
+
+            List<String> rowValues = new ArrayList<>();
+            for (WebElement cell : cells) {
+                rowValues.add(cell.getText().trim());
+            }
+            tableData.put(rowValues.get(0), rowValues);
+        }
+
+        return tableData;
+    }
+
+    private Map<String, PaymentRow> loadPaymentRowsFromDatabase() throws SQLException {
+        String sql = "SELECT payment_id, customer_name, amount, scenario, status FROM payments";
+        Map<String, PaymentRow> rows = new HashMap<>();
+
+        try (PreparedStatement ps = connection.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                PaymentRow row = new PaymentRow(
+                        rs.getString("payment_id").trim(),
+                        rs.getString("customer_name").trim(),
+                        rs.getDouble("amount"),
+                        rs.getString("scenario").trim(),
+                        rs.getString("status").trim()
+                );
+                rows.put(row.paymentId, row);
+            }
+        }
+
+        return rows;
+    }
+
+    private String getCustomerNameFromUI(String paymentId) {
         String xpath = "//table/tbody/tr[td[1]='" + paymentId + "']/td[2]";
-        WebElement nameCell  = driver.findElement(By.xpath(xpath));
-        return nameCell.getText().trim();
-
-
+        return driver.findElement(By.xpath(xpath)).getText().trim();
     }
 
     private String getCustomerNameFromDB(String paymentId) throws SQLException {
-        String sql = "select customer_name from payments where payment_id =?";
-        String name;
-        try (PreparedStatement ps = connection.prepareStatement(sql))
-        {
-            ps.setString(1,paymentId);
-
-            try ( ResultSet rs = ps.executeQuery()) {
+        String sql = "select customer_name from payments where payment_id = ?";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, paymentId);
+            try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-
-                  name = rs.getString("customer_name").trim();
-                  return name;
+                    return rs.getString("customer_name").trim();
                 }
             }
-
-            }
-
-
-       throw new RuntimeException("No db Record found for Payment id : " + paymentId);
+        }
+        throw new RuntimeException("No db Record found for Payment id : " + paymentId);
     }
 
-    private String getStatusFromUiTable(String paymentId)
-    {
-
+    private String getStatusFromUiTable(String paymentId) {
         String xpath = "//table/tbody/tr[td[1]='" + paymentId + "']/td[5]";
-        WebElement statusCell = driver.findElement(By.xpath(xpath));
-        return statusCell.getText().trim();
-
+        return driver.findElement(By.xpath(xpath)).getText().trim();
     }
 
     private String getAmountFromDatabase(String paymentId) throws Exception {
-        String dbAmount = "";
         String sql = "SELECT amount FROM paymentdb.payments where payment_id = ?";
-        // Create the Prepared statement using the connection
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, paymentId);
-
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    dbAmount = String.valueOf(rs.getDouble("amount"));
-                    return dbAmount;
+                    return String.valueOf(rs.getDouble("amount"));
                 }
             }
         }
         throw new RuntimeException("No db record found for Payment_id : " + paymentId);
     }
-    private String getAmountFromUiTable(String paymentId)
-    {
+
+    private String getAmountFromUiTable(String paymentId) {
         String xpath = "//table/tbody/tr[td[1]='" + paymentId + "']/td[3]";
-        WebElement amountCell = driver.findElement(By.xpath(xpath));
-        return amountCell.getText().trim();
-
-    }
-    @Test
-    public void verifyPaymentsPageOpens() {
-
-        driver.get("http://localhost:8080/payments");
-
-        String heading = driver.findElement(By.tagName("h2")).getText();
-        System.out.println("Page heading is: " + heading);
-
-        Assert.assertEquals(heading, "Payment History");
+        return driver.findElement(By.xpath(xpath)).getText().trim();
     }
 
-
-    @Test
-    public void verifyRowExistsForPaymentId() {
-
-        driver.get("http://localhost:8080/payments");
-
-        String paymentId = "PAY-1002";
-
-        WebElement row = driver.findElement(
-                By.xpath("//table/tbody/tr[td[1]='" + paymentId + "']")
-        );
-
-        Assert.assertTrue(row.isDisplayed(), "Row for payment ID was not found");
-        System.out.println("Row found for payment ID: " + paymentId);
-    }
-
-    @Test
-    public void verifyStatusCellForPaymentId() {
-
-        driver.get("http://localhost:8080/payments");
-
-        String paymentId = "PAY-1002";
-
-        WebElement statusCell = driver.findElement(
-                By.xpath("//table/tbody/tr[td[1]='" + paymentId + "']/td[5]")
-        );
-
-        String uiStatus = statusCell.getText().trim();
-        System.out.println("UI status for " + paymentId + " = " + uiStatus);
-
-        Assert.assertEquals(uiStatus, "FAILED");
-    }
-
-    @Test
-    public void verifyStatusFromDatabase() throws Exception {
-        String paymentId = "PAY-1002";
-
-        String dbStatus = getStatusFromDatabase(paymentId);
-        System.out.println("DB status for " + paymentId + " = " + dbStatus);
-
-        Assert.assertEquals(dbStatus, "FAILED");
-    }
     private String getStatusFromDatabase(String paymentId) throws Exception {
         String query = "SELECT status FROM payments WHERE payment_id = ?";
 
         try (PreparedStatement ps = connection.prepareStatement(query)) {
             ps.setString(1, paymentId);
-
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return rs.getString("status").trim();
@@ -187,18 +209,29 @@ public class PaymentUiDbValidationTest {
         throw new RuntimeException("No DB record found for paymentId: " + paymentId);
     }
 
-
-
-
-
     @AfterMethod
-    public void tearDown() throws Exception
-    {
-
-        if ( driver != null)
+    public void tearDown() throws Exception {
+        if (driver != null) {
             driver.quit();
+        }
         if (connection != null) {
             connection.close();
+        }
+    }
+
+    private static class PaymentRow {
+        private final String paymentId;
+        private final String customerName;
+        private final double amount;
+        private final String scenario;
+        private final String status;
+
+        private PaymentRow(String paymentId, String customerName, double amount, String scenario, String status) {
+            this.paymentId = paymentId;
+            this.customerName = customerName;
+            this.amount = amount;
+            this.scenario = scenario;
+            this.status = status;
         }
     }
 }
