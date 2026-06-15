@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <title>Payments</title>
+    <style>
+        table {
+            border-collapse: collapse;
+            width: 80%;
+            margin: 20px auto;
+        }
+        th, td {
+            border: 1px solid black;
+            padding: 10px;
+            text-align: center;
+        }
+        th {
+            background-color: #f2f2f2;
+        }
+        h2 {
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+<h2>Payment History</h2>
+
+<table>
+    <thead>
+    <tr>
+        <th>Payment ID</th>
+        <th>Customer Name</th>
+        <th>Amount</th>
+        <th>Scenario</th>
+        <th>Status</th>
+        <th>Created At</th>
+    </tr>
+    </thead>
+    <tbody>
+    <tr th:each="payment : ${payments}">
+        <td th:text="${payment.paymentId}"></td>
+        <td th:text="${payment.customerName}"></td>
+        <td th:text="${payment.amount}"></td>
+        <td th:text="${payment.scenario}"></td>
+        <td th:text="${payment.status}"></td>
+        <td th:text="${payment.createdAt}"></td>
+    </tr>
+    </tbody>
+</table>
+</body>
+</html>
